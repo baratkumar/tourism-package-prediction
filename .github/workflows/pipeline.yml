@@ -1,0 +1,136 @@
+name: MLOps Pipeline
+
+on:
+  push:
+    branches: [main]
+    # Without this, the model commit made by the training job would retrigger
+    # the whole workflow and loop forever.
+    paths-ignore:
+      - 'model/**'
+      - 'README.md'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  # ---------------------------------------------------------------------
+  # 1. Confirm the dataset in the repo has the schema everything else expects
+  # ---------------------------------------------------------------------
+  data-registration:
+    name: Register dataset
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate and summarise the dataset
+        run: python data/register_data.py
+
+  # ---------------------------------------------------------------------
+  # 2. Clean the data and split it, handing the splits on as an artifact
+  # ---------------------------------------------------------------------
+  data-preparation:
+    name: Prepare data
+    runs-on: ubuntu-latest
+    needs: data-registration
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Clean and split
+        run: python src/prep.py
+
+      - name: Upload train and test splits
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-splits
+          path: |
+            data/X_train.csv
+            data/X_test.csv
+            data/y_train.csv
+            data/y_test.csv
+          retention-days: 7
+
+  # ---------------------------------------------------------------------
+  # 3. Tune three models, log everything, commit the winner back to main
+  # ---------------------------------------------------------------------
+  model-training:
+    name: Train and register model
+    runs-on: ubuntu-latest
+    needs: data-preparation
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download train and test splits
+        uses: actions/download-artifact@v4
+        with:
+          name: data-splits
+          path: data
+
+      - name: Tune, evaluate and select the best model
+        run: python src/train.py
+
+      - name: Upload model and experiment tracking database
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-artifacts
+          path: |
+            model/best_model.joblib
+            model/metrics.json
+            model/model_comparison.csv
+            mlflow.db
+          retention-days: 30
+
+      - name: Commit the trained model to main
+        # Only on a real push to main - a pull request build should not write
+        # back to the branch.
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f model/best_model.joblib model/metrics.json model/model_comparison.csv
+          if git diff --staged --quiet; then
+            echo "Model unchanged, nothing to commit."
+          else
+            git commit -m "Update trained model from pipeline run ${{ github.run_number }} [skip ci]"
+            git push
+          fi
+
+  # ---------------------------------------------------------------------
+  # 4. Streamlit Community Cloud redeploys on push, so this just reports
+  # ---------------------------------------------------------------------
+  deploy:
+    name: Deployment status
+    runs-on: ubuntu-latest
+    needs: model-training
+    if: github.event_name != 'pull_request'
+    steps:
+      - name: Report
+        run: |
+          echo "Model committed to main."
+          echo "Streamlit Community Cloud redeploys automatically on push."
+          echo "App entry point: deployment/app.py"

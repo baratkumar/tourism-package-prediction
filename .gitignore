@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Split files are produced by src/prep.py and passed between jobs as a
+# workflow artifact, so they are not committed. The raw dataset is.
+data/X_train.csv
+data/X_test.csv
+data/y_train.csv
+data/y_test.csv
+
+# Local experiment tracking database
+mlflow.db
+mlruns/
+
+.DS_Store
